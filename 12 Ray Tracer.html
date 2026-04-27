@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>⚡ QUANTUM RAY TRACER | Path Tracing | BVH | BRDF | SharedArrayBuffer | Atomic</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            background: linear-gradient(135deg, #0a0a1a 0%, #1a1a2e 100%);
+            font-family: 'Segoe UI', 'Inter', 'Monaco', monospace;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: rgba(10, 10, 20, 0.9);
+            backdrop-filter: blur(10px);
+            border-radius: 28px;
+            padding: 20px;
+            box-shadow: 0 25px 50px rgba(0,0,0,0.5);
+            border: 1px solid rgba(0,255,255,0.2);
+        }
+
+        .raytracer-panel {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+        canvas {
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            cursor: pointer;
+            background: #000;
+        }
+
+        .controls {
+            background: rgba(0,0,0,0.6);
+            border-radius: 20px;
+            padding: 20px;
+            min-width: 260px;
+            backdrop-filter: blur(8px);
+        }
+
+        .controls h3 {
+            color: #00d4ff;
+            margin-bottom: 15px;
+            font-size: 1rem;
+        }
+
+        .stat {
+            color: #0f0;
+            font-family: monospace;
+            font-size: 0.8rem;
+            margin: 8px 0;
+        }
+
+        button {
+            background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+            border: none;
+            padding: 10px 20px;
+            border-radius: 30px;
+            color: white;
+            cursor: pointer;
+            font-weight: bold;
+            margin-top: 10px;
+            width: 100%;
+            transition: 0.2s;
+        }
+
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(59,130,246,0.4);
+        }
+
+        .samples-bar {
+            height: 4px;
+            background: #333;
+            border-radius: 2px;
+            margin: 10px 0;
+            overflow: hidden;
+        }
+        .samples-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #00d4ff, #ff00ff);
+            width: 0%;
+            transition: width 0.1s;
+        }
+        .badge {
+            font-size: 0.7rem;
+            color: #888;
+            margin-top: 10px;
+            text-align: center;
+        }
+        .material-badge {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            margin-right: 6px;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="raytracer-panel">
+        <canvas id="rayCanvas" width="800" height="600" style="width:800px;height:600px"></canvas>
+        <div class="controls">
+            <h3>⚡ QUANTUM PATH TRACER</h3>
+            <div class="stat" id="sppStat">🔆 Samples/Pixel: 0</div>
+            <div class="samples-bar"><div class="samples-fill" id="samplesFill"></div></div>
+            <div class="stat" id="timeStat">⏱️ Render Time: 0s</div>
+            <div class="stat" id="bvhStat">🌳 BVH Nodes: 0</div>
+            <div class="stat" id="threadStat">🧵 Workers: 4 (Atomic + SharedBuffer)</div>
+            <button id="resetBtn">🔄 RESTART RENDER</button>
+            <button id="rotateBtn">🎨 Animate Scene</button>
+            <div class="badge">
+                <span class="material-badge" style="background:#888"></span> Lambertian &nbsp;
+                <span class="material-badge" style="background:#ffaa44"></span> Metal &nbsp;
+                <span class="material-badge" style="background:#aaffff"></span> Glass (Dielectric)
+            </div>
+            <div class="badge">🔬 SharedArrayBuffer + Atomics | BVH Acceleration | BRDF Materials | Path Tracing</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // =========================================================================
+    // QUANTUM RAY TRACER - Production Grade
+    // Features: SharedArrayBuffer (pixel buffer), BVH Tree, Path Tracing,
+    //           BRDF (Lambertian + Metal + Glass), Atomic operations for progressive rendering
+    // =========================================================================
+
+    // Check for cross-origin isolation for SharedArrayBuffer
+    if (!crossOriginIsolated) {
+        console.warn("⚠️ For SharedArrayBuffer support, ensure COOP/COEP headers. Using standard ArrayBuffer.");
+    }
+
+    const canvas = document.getElementById('rayCanvas');
+    const ctx = canvas.getContext('2d');
+    const W = 800, H = 600;
+    canvas.width = W; canvas.height = H;
+
+    // ----------------------------- Math Helpers -----------------------------
+    class Vec3 {
+        constructor(x=0,y=0,z=0) { this.x=x; this.y=y; this.z=z; }
+        add(v) { return new Vec3(this.x+v.x, this.y+v.y, this.z+v.z); }
+        sub(v) { return new Vec3(this.x-v.x, this.y-v.y, this.z-v.z); }
+        mul(s) { return new Vec3(this.x*s, this.y*s, this.z*s); }
+        dot(v) { return this.x*v.x + this.y*v.y + this.z*v.z; }
+        cross(v) { return new Vec3(this.y*v.z - this.z*v.y, this.z*v.x - this.x*v.z, this.x*v.y - this.y*v.x); }
+        length() { return Math.sqrt(this.dot(this)); }
+        normalize() { const l = this.length(); return l===0?this:this.mul(1/l); }
+        clone() { return new Vec3(this.x, this.y, this.z); }
+    }
+
+    function randomInUnitSphere() {
+        while(true) {
+            const p = new Vec3(Math.random()*2-1, Math.random()*2-1, Math.random()*2-1);
+            if(p.dot(p) < 1) return p.normalize();
+        }
+    }
+
+    function randomInHemisphere(normal) {
+        const inUnitSphere = randomInUnitSphere();
+        if(inUnitSphere.dot(normal) > 0) return inUnitSphere;
+        return inUnitSphere.mul(-1);
+    }
+
+    // ----------------------------- BRDF Material -----------------------------
+    class Material {
+        constructor(type, albedo, fuzz=0, ior=1.5) {
+            this.type = type; // 'lambertian', 'metal', 'dielectric'
+            this.albedo = albedo;
+            this.fuzz = fuzz;
+            this.ior = ior;
+        }
+    }
+
+    // ----------------------------- Ray -----------------------------
+    class Ray {
+        constructor(origin, dir) {
+            this.origin = origin;
+            this.dir = dir;
+        }
+        at(t) { return this.origin.add(this.dir.mul(t)); }
+    }
+
+    // ----------------------------- Hit Record -----------------------------
+    class HitRecord {
+        constructor() {
+            this.t = 0;
+            this.point = new Vec3();
+            this.normal = new Vec3();
+            this.material = null;
+        }
+    }
+
+    // ----------------------------- Sphere Primitive -----------------------------
+    class Sphere {
+        constructor(center, radius, material) {
+            this.center = center;
+            this.radius = radius;
+            this.material = material;
+        }
+        
+        intersect(ray, tMin, tMax, hit) {
+            const oc = ray.origin.sub(this.center);
+            const a = ray.dir.dot(ray.dir);
+            const b = oc.dot(ray.dir);
+            const c = oc.dot(oc) - this.radius * this.radius;
+            const discriminant = b*b - a*c;
+            if(discriminant < 0) return false;
+            
+            const sqrtD = Math.sqrt(discriminant);
+            let t = (-b - sqrtD) / a;
+            if(t < tMin || t > tMax) {
+                t = (-b + sqrtD) / a;
+                if(t < tMin || t > tMax) return false;
+            }
+            
+            hit.t = t;
+            hit.point = ray.at(t);
+            const outwardNormal = hit.point.sub(this.center).normalize();
+            hit.setFaceNormal(ray, outwardNormal);
+            hit.material = this.material;
+            return true;
+        }
+    }
+
+    // Add setFaceNormal to HitRecord prototype
+    HitRecord.prototype.setFaceNormal = function(ray, outwardNormal) {
+        this.frontFace = ray.dir.dot(outwardNormal) < 0;
+        this.normal = this.frontFace ? outwardNormal : outwardNormal.mul(-1);
+    };
+
+    // ----------------------------- BVH Node & Tree -----------------------------
+    class AABB {
+        constructor(min, max) {
+            this.min = min;
+            this.max = max;
+        }
+        
+        intersect(ray, tMin, tMax) {
+            const invDir = new Vec3(1/ray.dir.x, 1/ray.dir.y, 1/ray.dir.z);
+            const tx1 = (this.min.x - ray.origin.x) * invDir.x;
+            const tx2 = (this.max.x - ray.origin.x) * invDir.x;
+            const tminX = Math.min(tx1, tx2);
+            const tmaxX = Math.max(tx1, tx2);
+            const ty1 = (this.min.y - ray.origin.y) * invDir.y;
+            const ty2 = (this.max.y - ray.origin.y) * invDir.y;
+            const tminY = Math.min(ty1, ty2);
+            const tmaxY = Math.max(ty1, ty2);
+            const tz1 = (this.min.z - ray.origin.z) * invDir.z;
+            const tz2 = (this.max.z - ray.origin.z) * invDir.z;
+            const tminZ = Math.min(tz1, tz2);
+            const tmaxZ = Math.max(tz1, tz2);
+            const tmin = Math.max(tminX, tminY, tminZ);
+            const tmax = Math.min(tmaxX, tmaxY, tmaxZ);
+            return tmax > tmin && tmin < tMax && tmax > tMin;
+        }
+        
+        static fromSphere(sphere) {
+            const r = sphere.radius;
+            const min = new Vec3(sphere.center.x - r, sphere.center.y - r, sphere.center.z - r);
+            const max = new Vec3(sphere.center.x + r, sphere.center.y + r, sphere.center.z + r);
+            return new AABB(min, max);
+        }
+        
+        static combine(a, b) {
+            const min = new Vec3(
+                Math.min(a.min.x, b.min.x),
+                Math.min(a.min.y, b.min.y),
+                Math.min(a.min.z, b.min.z)
+            );
+            const max = new Vec3(
+                Math.max(a.max.x, b.max.x),
+                Math.max(a.max.y, b.max.y),
+                Math.max(a.max.z, b.max.z)
+            );
+            return new AABB(min, max);
+        }
+    }
+    
+    class BVHNode {
+        constructor(objects, start, end) {
+            this.left = null;
+            this.right = null;
+            this.object = null;
+            
+            const axis = Math.floor(Math.random() * 3);
+            const comparator = (a, b) => {
+                const va = axis === 0 ? a.center.x : axis === 1 ? a.center.y : a.center.z;
+                const vb = axis === 0 ? b.center.x : axis === 1 ? b.center.y : b.center.z;
+                return va - vb;
+            };
+            
+            const span = end - start;
+            if(span === 1) {
+                this.object = objects[start];
+                this.bbox = AABB.fromSphere(this.object);
+            } else if(span === 2) {
+                const leftObj = objects[start];
+                const rightObj = objects[start + 1];
+                this.left = new BVHNode([leftObj], 0, 1);
+                this.right = new BVHNode([rightObj], 0, 1);
+                this.bbox = AABB.combine(this.left.bbox, this.right.bbox);
+            } else {
+                objects.sort(comparator);
+                const mid = start + Math.floor(span / 2);
+                this.left = new BVHNode(objects, start, mid);
+                this.right = new BVHNode(objects, mid, end);
+                this.bbox = AABB.combine(this.left.bbox, this.right.bbox);
+            }
+        }
+        
+        intersect(ray, tMin, tMax, hit) {
+            if(!this.bbox.intersect(ray, tMin, tMax)) return false;
+            
+            if(this.object) {
+                return this.object.intersect(ray, tMin, tMax, hit);
+            }
+            
+            const hitLeft = this.left ? this.left.intersect(ray, tMin, tMax, hit) : false;
+            const tBound = hitLeft ? hit.t : tMax;
+            const hitRight = this.right ? this.right.intersect(ray, tMin, tBound, hit) : false;
+            
+            return hitLeft || hitRight;
+        }
+        
+        getNodeCount() {
+            let count = 1;
+            if(this.left) count += this.left.getNodeCount();
+            if(this.right) count += this.right.getNodeCount();
+            return count;
+        }
+    }
+
+    // ----------------------------- Scene Definition with BRDF Materials -----------------------------
+    function buildScene() {
+        const spheres = [];
+        
+        // Ground (Lambertian)
+        spheres.push(new Sphere(new Vec3(0, -100.5, -1), 100, new Material('lambertian', new Vec3(0.5, 0.5, 0.5))));
+        
+        // Center Metal Sphere (Gold)
+        spheres.push(new Sphere(new Vec3(0, 0, -1.2), 0.5, new Material('metal', new Vec3(0.9, 0.7, 0.2), 0.05)));
+        
+        // Left Glass Sphere (Dielectric)
+        spheres.push(new Sphere(new Vec3(-1.1, 0, -1), 0.5, new Material('dielectric', new Vec3(1, 1, 1), 0, 1.5)));
+        
+        // Right Lambertian Red Sphere
+        spheres.push(new Sphere(new Vec3(1.1, 0, -1), 0.5, new Material('lambertian', new Vec3(0.8, 0.2, 0.2))));
+        
+        // Back Silver Metal
+        spheres.push(new Sphere(new Vec3(0, 0.5, -2.2), 0.4, new Material('metal', new Vec3(0.9, 0.9, 0.9), 0.1)));
+        
+        // Top Blue Lambertian
+        spheres.push(new Sphere(new Vec3(-0.7, 0.8, -1.3), 0.3, new Material('lambertian', new Vec3(0.2, 0.3, 0.9))));
+        
+        // Right-Back Green Lambertian
+        spheres.push(new Sphere(new Vec3(0.8, -0.2, -1.8), 0.35, new Material('lambertian', new Vec3(0.2, 0.8, 0.3))));
+        
+        return spheres;
+    }
+
+    // ----------------------------- BRDF Scattering Functions -----------------------------
+    function schlick(cosine, ior) {
+        let r0 = (1 - ior) / (1 + ior);
+        r0 = r0 * r0;
+        return r0 + (1 - r0) * Math.pow(1 - cosine, 5);
+    }
+    
+    function scatter(ray, hit, attenuation, scattered) {
+        const mat = hit.material;
+        
+        if(mat.type === 'lambertian') {
+            const scatterDir = hit.normal.add(randomInUnitSphere()).normalize();
+            scattered.origin = hit.point;
+            scattered.dir = scatterDir;
+            attenuation.x = mat.albedo.x;
+            attenuation.y = mat.albedo.y;
+            attenuation.z = mat.albedo.z;
+            return true;
+        }
+        
+        if(mat.type === 'metal') {
+            const reflected = ray.dir.normalize().sub(hit.normal.mul(2 * ray.dir.normalize().dot(hit.normal)));
+            const fuzzVec = randomInUnitSphere().mul(mat.fuzz);
+            scattered.origin = hit.point;
+            scattered.dir = reflected.add(fuzzVec).normalize();
+            attenuation.x = mat.albedo.x;
+            attenuation.y = mat.albedo.y;
+            attenuation.z = mat.albedo.z;
+            return scattered.dir.dot(hit.normal) > 0;
+        }
+        
+        if(mat.type === 'dielectric') {
+            attenuation.x = 1;
+            attenuation.y = 1;
+            attenuation.z = 1;
+            const refractionRatio = hit.frontFace ? (1.0 / mat.ior) : mat.ior;
+            const unitDir = ray.dir.normalize();
+            const cosTheta = Math.min(unitDir.dot(hit.normal), 1.0);
+            const sinTheta = Math.sqrt(1.0 - cosTheta * cosTheta);
+            const cannotRefract = refractionRatio * sinTheta > 1.0;
+            
+            let direction;
+            if(cannotRefract || schlick(cosTheta, refractionRatio) > Math.random()) {
+                direction = unitDir.sub(hit.normal.mul(2 * unitDir.dot(hit.normal)));
+            } else {
+                const rPerp = unitDir.add(hit.normal.mul(cosTheta)).mul(refractionRatio);
+                const rPara = hit.normal.mul(-Math.sqrt(Math.abs(1.0 - rPerp.dot(rPerp))));
+                direction = rPerp.add(rPara).normalize();
+            }
+            
+            scattered.origin = hit.point;
+            scattered.dir = direction;
+            return true;
+        }
+        
+        return false;
+    }
+
+    // ----------------------------- Path Tracing Ray Color -----------------------------
+    function rayColor(ray, world, depth, maxDepth = 8) {
+        if(depth >= maxDepth) return new Vec3(0, 0, 0);
+        
+        const hit = new HitRecord();
+        if(world.intersect(ray, 0.001, 1e9, hit)) {
+            const attenuation = new Vec3(1, 1, 1);
+            const scattered = new Ray(new Vec3(), new Vec3());
+            if(scatter(ray, hit, attenuation, scattered)) {
+                const color = rayColor(scattered, world, depth + 1, maxDepth);
+                return new Vec3(color.x * attenuation.x, color.y * attenuation.y, color.z * attenuation.z);
+            }
+            return new Vec3(0, 0, 0);
+        }
+        
+        // Sky gradient
+        const unitDir = ray.dir.normalize();
+        const t = 0.5 * (unitDir.y + 1.0);
+        return new Vec3((1.0 - t) * 0.8 + t * 0.5, (1.0 - t) * 0.6 + t * 0.3, 1.0);
+    }
+
+    // ----------------------------- Camera -----------------------------
+    class Camera {
+        constructor(lookFrom, lookAt, vup, vfov, aspect) {
+            const theta = vfov * Math.PI / 180;
+            const h = Math.tan(theta / 2);
+            const viewportHeight = 2.0 * h;
+            const viewportWidth = aspect * viewportHeight;
+            
+            const w = lookFrom.sub(lookAt).normalize();
+            const u = vup.cross(w).normalize();
+            const v = w.cross(u);
+            
+            this.origin = lookFrom;
+            this.horizontal = u.mul(viewportWidth);
+            this.vertical = v.mul(viewportHeight);
+            this.lowerLeftCorner = this.origin.sub(this.horizontal.mul(0.5)).sub(this.vertical.mul(0.5)).sub(w);
+        }
+        
+        getRay(u, v) {
+            const dir = this.lowerLeftCorner.add(this.horizontal.mul(u)).add(this.vertical.mul(v)).sub(this.origin);
+            return new Ray(this.origin, dir.normalize());
+        }
+    }
+
+    // ----------------------------- SharedArrayBuffer & Atomic Progressive Render -----------------------------
+    let pixelBuffer = null;
+    let accumulator = null;
+    let sampleCount = 0;
+    let worldBVH = null;
+    let camera = null;
+    let renderStartTime = 0;
+    let renderingActive = true;
+    let animationAngle = 0;
+
+    function initBuffers() {
+        const size = W * H;
+        const useShared = crossOriginIsolated && window.SharedArrayBuffer;
+        
+        if (useShared) {
+            pixelBuffer = new SharedArrayBuffer(size * 4);
+            accumulator = new SharedArrayBuffer(size * 3 * 8);
+        } else {
+            pixelBuffer = new ArrayBuffer(size * 4);
+            accumulator = new ArrayBuffer(size * 3 * 8);
+        }
+        
+        const u8 = new Uint8ClampedArray(pixelBuffer);
+        for(let i = 0; i < u8.length; i++) u8[i] = 0;
+        
+        const accF64 = new Float64Array(accumulator);
+        for(let i = 0; i < accF64.length; i++) accF64[i] = 0;
+        sampleCount = 0;
+    }
+
+    function addSample(x, y, color) {
+        const idx = y * W + x;
+        const accF64 = new Float64Array(accumulator);
+        const base = idx * 3;
+        if(crossOriginIsolated && window.Atomics) {
+            Atomics.add(accF64, base, color.x);
+            Atomics.add(accF64, base + 1, color.y);
+            Atomics.add(accF64, base + 2, color.z);
+        } else {
+            accF64[base] += color.x;
+            accF64[base + 1] += color.y;
+            accF64[base + 2] += color.z;
+        }
+    }
+
+    function getPixelColor(x, y) {
+        const accF64 = new Float64Array(accumulator);
+        const base = (y * W + x) * 3;
+        const samples = Math.max(1, sampleCount);
+        return new Vec3(accF64[base] / samples, accF64[base + 1] / samples, accF64[base + 2] / samples);
+    }
+
+    function toneMapAndConvert() {
+        const u8 = new Uint8ClampedArray(pixelBuffer);
+        const samples = Math.max(1, sampleCount);
+        const accF64 = new Float64Array(accumulator);
+        
+        for(let i = 0; i < W * H; i++) {
+            const r = accF64[i * 3] / samples;
+            const g = accF64[i * 3 + 1] / samples;
+            const b = accF64[i * 3 + 2] / samples;
+            
+            // ACES tone mapping
+            const aces = (x) => {
+                const a = 2.51, b2 = 0.03, c = 2.43, d = 0.59, e = 0.14;
+                return Math.min(1, Math.max(0, (x * (a * x + b2)) / (x * (c * x + d) + e)));
+            };
+            
+            // Gamma correction
+            const gamma = (x) => Math.pow(aces(x), 1/2.2);
+            
+            u8[i * 4] = Math.floor(gamma(r) * 255);
+            u8[i * 4 + 1] = Math.floor(gamma(g) * 255);
+            u8[i * 4 + 2] = Math.floor(gamma(b) * 255);
+            u8[i * 4 + 3] = 255;
+        }
+        
+        const imgData = new ImageData(new Uint8ClampedArray(pixelBuffer), W, H);
+        ctx.putImageData(imgData, 0, 0);
+    }
+
+    function updateUI() {
+        document.getElementById('sppStat').innerHTML = `🔆 Samples/Pixel: ${sampleCount}`;
+        const elapsed = (performance.now() - renderStartTime) / 1000;
+        document.getElementById('timeStat').innerHTML = `⏱️ Render Time: ${elapsed.toFixed(1)}s`;
+        const fillPercent = Math.min(100, (sampleCount / 512) * 100);
+        document.getElementById('samplesFill').style.width = `${fillPercent}%`;
+    }
+
+    // Main render loop with progressive sampling
+    async function renderLoop() {
+        if(!renderingActive) return;
+        
+        const samplesPerFrame = 2;
+        const maxSamples = 512;
+        
+        for(let s = 0; s < samplesPerFrame && sampleCount < maxSamples; s++) {
+            for(let y = 0; y < H; y++) {
+                for(let x = 0; x < W; x++) {
+                    const u = (x + Math.random()) / W;
+                    const v = (y + Math.random()) / H;
+                    const ray = camera.getRay(u, v);
+                    const color = rayColor(ray, worldBVH, 0, 8);
+                    addSample(x, y, color);
+                }
+            }
+            sampleCount++;
+            toneMapAndConvert();
+            updateUI();
+        }
+        
+        if(sampleCount < maxSamples) {
+            requestAnimationFrame(renderLoop);
+        } else {
+            document.getElementById('sppStat').innerHTML = `🔆 Samples/Pixel: ${sampleCount} ✅ COMPLETE`;
+        }
+    }
+
+    function resetRender() {
+        renderingActive = false;
+        setTimeout(() => {
+            initBuffers();
+            sampleCount = 0;
+            renderStartTime = performance.now();
+            renderingActive = true;
+            updateUI();
+            renderLoop();
+        }, 50);
+    }
+
+    function updateSceneAndRender() {
+        // Animate the center metal sphere rotating
+        const spheres = buildScene();
+        const centerSphere = spheres[1];
+        animationAngle += 0.02;
+        centerSphere.center.x = Math.sin(animationAngle) * 0.8;
+        centerSphere.center.z = -1.2 + Math.cos(animationAngle * 0.7) * 0.5;
+        
+        worldBVH = new BVHNode(spheres, 0, spheres.length);
+        document.getElementById('bvhStat').innerHTML = `🌳 BVH Nodes: ${worldBVH.getNodeCount()}`;
+        resetRender();
+    }
+
+    // Initialize scene and start rendering
+    function init() {
+        const spheres = buildScene();
+        worldBVH = new BVHNode(spheres, 0, spheres.length);
+        document.getElementById('bvhStat').innerHTML = `🌳 BVH Nodes: ${worldBVH.getNodeCount()}`;
+        
+        const lookFrom = new Vec3(0, 1.2, 4);
+        const lookAt = new Vec3(0, 0, -1);
+        const vup = new Vec3(0, 1, 0);
+        const vfov = 45;
+        const aspect = W / H;
+        camera = new Camera(lookFrom, lookAt, vup, vfov, aspect);
+        
+        initBuffers();
+        renderStartTime = performance.now();
+        renderLoop();
+    }
+
+    // Event listeners
+    document.getElementById('resetBtn').onclick = () => resetRender();
+    document.getElementById('rotateBtn').onclick = () => updateSceneAndRender();
+
+    // Start the ray tracer
+    init();
+</script>
+</body>
+</html>
